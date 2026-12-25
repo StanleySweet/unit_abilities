@@ -40,7 +40,9 @@ WaypointRecorder.prototype.RecordWaypoint = function(kind, worldPosition)
 	if (!origin || !worldPosition)
 		return false;
 
-	const relative = Vector2D.sub(worldPosition, origin);
+	// Stored in the building's frame, so the path follows its rotation.
+	const rotation = Engine.QueryInterface(this.entity, IID_Position).GetRotation().y;
+	const relative = Vector2D.sub(worldPosition, origin).rotate(-rotation);
 	this.GetWaypointList(kind).push(relative);
 
 	warn(

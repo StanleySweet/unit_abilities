@@ -17,9 +17,11 @@ Infiltrator.prototype.Init = function()
 	this.entryPath = [];
 	this.exitPath = [];
 	this.pathIndex = 0;
-	this.pathStepTime = 150;
 	this.pathProximity = 0.75;
-	this.entryNudgeDistance = 1.0;
+	// Furthest the unit may stall from the first waypoint and still walk in.
+	this.doorReach = 5;
+	this.pathThen = "";
+	this.restore = undefined;
 	this.hiddenVisionMarker = INVALID_ENTITY;
 };
 
@@ -83,7 +85,6 @@ Infiltrator.prototype.StartInfiltration = function(target, data)
 	this.entryPath = [];
 	this.exitPath = [];
 	this.pathIndex = 0;
-	this.pathStepTime = 150;
 
 	if (typeof IID_InfiltrationEntrance != "undefined")
 	{
@@ -92,7 +93,6 @@ Infiltrator.prototype.StartInfiltration = function(target, data)
 		{
 			this.entryPath = cmpInfiltrationEntrance.GetEntryPath();
 			this.exitPath = cmpInfiltrationEntrance.GetExitPath();
-			this.pathStepTime = cmpInfiltrationEntrance.GetStepTime();
 		}
 	}
 
@@ -115,7 +115,19 @@ Infiltrator.prototype.InfiltrationTick = function()
 	if (!this.active)
 		return;
 
+	if (!this.IsTargetStanding())
+	{
+		this.LeaveBuilding();
+		return;
+	}
+
 	this.RegenerateStatusBars();
+};
+
+Infiltrator.prototype.IsTargetStanding = function()
+{
+	const cmpPosition = Engine.QueryInterface(this.target, IID_Position);
+	return !!cmpPosition && cmpPosition.IsInWorld();
 };
 
 Infiltrator.prototype.BeginHiddenInfiltration = function()
@@ -151,217 +163,179 @@ Infiltrator.prototype.BeginHiddenInfiltration = function()
 
 Infiltrator.prototype.BeginEntryPath = function()
 {
-	if (!this.active || !this.entryPath.length)
-		return;
-
-	const firstWaypoint = this.entryPath[0];
-	if (!firstWaypoint)
-	{
-		this.BeginHiddenInfiltration();
-		return;
-	}
-
-	const cmpPosition = Engine.QueryInterface(this.entity, IID_Position);
-	const currentPosition = cmpPosition && cmpPosition.IsInWorld() ? cmpPosition.GetPosition2D() : undefined;
-	if (currentPosition && currentPosition.distanceTo(firstWaypoint) <= this.pathProximity)
-	{
-		this.FaceWaypoint(cmpPosition, firstWaypoint);
-		cmpPosition.JumpTo(firstWaypoint.x, firstWaypoint.y);
-		this.DebugWarn("entry-snap-boundary", "waypoint=0 x=" + firstWaypoint.x.toFixed(2) + " z=" + firstWaypoint.y.toFixed(2));
-		this.BeginInteriorEntryPath();
-		return;
-	}
+	this.phase = "approaching";
 
 	const cmpUnitAI = Engine.QueryInterface(this.entity, IID_UnitAI);
-	if (cmpUnitAI && typeof cmpUnitAI.WalkToPointRange == "function")
-	{
-		cmpUnitAI.WalkToPointRange(firstWaypoint.x, firstWaypoint.y, 0, this.pathProximity, false, false);
-		this.DebugWarn("entry-approach", "waypoint=0 x=" + firstWaypoint.x.toFixed(2) + " z=" + firstWaypoint.y.toFixed(2));
-		this.WaitForEntryWaypoint();
-		return;
-	}
+	if (cmpUnitAI)
+		cmpUnitAI.WalkToPointRange(this.entryPath[0].x, this.entryPath[0].y, 0, this.pathProximity, false, false);
 
-	this.pathIndex = 0;
-	this.ContinueEntryPath();
+	this.WaitForApproach();
 };
 
-Infiltrator.prototype.WaitForEntryWaypoint = function()
-{
-	if (!this.active || !this.entryPath.length)
-		return;
-
-	const firstWaypoint = this.entryPath[0];
-	const cmpPosition = Engine.QueryInterface(this.entity, IID_Position);
-	const currentPosition = cmpPosition && cmpPosition.IsInWorld() ? cmpPosition.GetPosition2D() : undefined;
-	const distanceToWaypoint = currentPosition && firstWaypoint ? currentPosition.distanceTo(firstWaypoint) : Infinity;
-	if (currentPosition && distanceToWaypoint <= this.pathProximity)
-	{
-		this.FaceWaypoint(cmpPosition, firstWaypoint);
-		cmpPosition.JumpTo(firstWaypoint.x, firstWaypoint.y);
-		this.DebugWarn("entry-boundary-reached", "waypoint=0");
-		this.BeginInteriorEntryPath();
-		return;
-	}
-
-	const cmpUnitAI = Engine.QueryInterface(this.entity, IID_UnitAI);
-	if (cmpUnitAI &&
-		typeof cmpUnitAI.IsWalking == "function" &&
-		typeof cmpUnitAI.GetOrders == "function" &&
-		!cmpUnitAI.IsWalking() &&
-		!cmpUnitAI.GetOrders().length)
-	{
-		const snapDistance = this.pathProximity + Math.max(this.entryNudgeDistance, 0.75);
-		if (currentPosition && distanceToWaypoint <= snapDistance)
-		{
-			this.FaceWaypoint(cmpPosition, firstWaypoint);
-			cmpPosition.JumpTo(firstWaypoint.x, firstWaypoint.y);
-			this.DebugWarn("entry-boundary-snapped", "distance=" + distanceToWaypoint.toFixed(2));
-			this.BeginInteriorEntryPath();
-			return;
-		}
-
-		if (typeof cmpUnitAI.WalkToPointRange == "function")
-			cmpUnitAI.WalkToPointRange(firstWaypoint.x, firstWaypoint.y, 0, this.pathProximity, false, false);
-	}
-
-	const cmpTimer = Engine.QueryInterface(SYSTEM_ENTITY, IID_Timer);
-	if (cmpTimer)
-		this.pathTimer = cmpTimer.SetTimeout(this.entity, IID_Infiltrator, "WaitForEntryWaypoint", 100, null);
-};
-
-Infiltrator.prototype.BeginInteriorEntryPath = function()
-{
-	if (!this.active)
-		return;
-
-	if (this.entryPath.length <= 1)
-	{
-		this.BeginHiddenInfiltration();
-		return;
-	}
-
-	const cmpPosition = Engine.QueryInterface(this.entity, IID_Position);
-	if (cmpPosition)
-		this.ApplyEntryBoundaryNudge(cmpPosition);
-	this.DebugWarn("entry-nudged", "remainingWaypoints=" + Math.max(0, this.entryPath.length - 1));
-
-	const cmpUnitAI = Engine.QueryInterface(this.entity, IID_UnitAI);
-	if (cmpUnitAI && typeof cmpUnitAI.WalkToPointRange == "function")
-	{
-		for (let i = 1; i < this.entryPath.length; ++i)
-		{
-			const waypoint = this.entryPath[i];
-			cmpUnitAI.WalkToPointRange(waypoint.x, waypoint.y, 0, this.pathProximity, i > 1, false);
-		}
-
-		const finalWaypoint = this.entryPath[this.entryPath.length - 1];
-		this.DebugWarn("entry-walk-queued",
-			"count=" + (this.entryPath.length - 1) +
-			" final=" + finalWaypoint.x.toFixed(2) + "," + finalWaypoint.y.toFixed(2));
-
-		this.WaitForInteriorEntryCompletion(this.entryPath[this.entryPath.length - 1]);
-		return;
-	}
-
-	this.entryPath = this.entryPath.slice(1);
-	this.pathIndex = 0;
-	this.ContinueEntryPath();
-};
-
-Infiltrator.prototype.WaitForInteriorEntryCompletion = function(finalWaypoint)
-{
-	if (!this.active || !this.entryPath.length)
-		return;
-
-	const cmpPosition = Engine.QueryInterface(this.entity, IID_Position);
-	const currentPosition = cmpPosition && cmpPosition.IsInWorld() ? cmpPosition.GetPosition2D() : undefined;
-	const completionProximity = Math.max(this.pathProximity, 1);
-	if (currentPosition && finalWaypoint && currentPosition.distanceTo(finalWaypoint) <= completionProximity)
-	{
-		this.DebugWarn("entry-complete-distance",
-			"distance=" + currentPosition.distanceTo(finalWaypoint).toFixed(2) +
-			" threshold=" + completionProximity.toFixed(2));
-		this.BeginHiddenInfiltration();
-		return;
-	}
-
-	const cmpUnitAI = Engine.QueryInterface(this.entity, IID_UnitAI);
-	if (cmpUnitAI &&
-		typeof cmpUnitAI.IsWalking == "function" &&
-		typeof cmpUnitAI.GetOrders == "function" &&
-		!cmpUnitAI.IsWalking() &&
-		!cmpUnitAI.GetOrders().length)
-	{
-		this.DebugWarn("entry-complete-orders", "reason=stopped-without-orders");
-		this.BeginHiddenInfiltration();
-		return;
-	}
-
-	const cmpTimer = Engine.QueryInterface(SYSTEM_ENTITY, IID_Timer);
-	if (cmpTimer)
-		this.pathTimer = cmpTimer.SetTimeout(this.entity, IID_Infiltrator, "WaitForInteriorEntryCompletion", 100, finalWaypoint);
-};
-
-Infiltrator.prototype.ApplyEntryBoundaryNudge = function(cmpPosition)
-{
-	if (!cmpPosition || this.entryPath.length < 2)
-		return;
-
-	const boundaryWaypoint = this.entryPath[0];
-	const nextWaypoint = this.entryPath[1];
-	const direction = Vector2D.sub(nextWaypoint, boundaryWaypoint);
-	const distance = direction.length();
-	if (distance <= 0.001)
-		return;
-
-	const nudgeDistance = Math.min(this.entryNudgeDistance, distance);
-	const nudgedPosition = Vector2D.add(boundaryWaypoint, direction.normalize().mult(nudgeDistance));
-	this.FaceWaypoint(cmpPosition, nudgedPosition);
-	cmpPosition.JumpTo(nudgedPosition.x, nudgedPosition.y);
-};
-
-Infiltrator.prototype.ContinueEntryPath = function()
+Infiltrator.prototype.WaitForApproach = function()
 {
 	if (!this.active)
 		return;
 
 	const cmpPosition = Engine.QueryInterface(this.entity, IID_Position);
-	if (cmpPosition && this.pathIndex < this.entryPath.length)
+	if (!this.IsTargetStanding() || !cmpPosition || !cmpPosition.IsInWorld())
 	{
-		const waypoint = this.entryPath[this.pathIndex++];
-		this.FaceWaypoint(cmpPosition, waypoint);
-		cmpPosition.JumpTo(waypoint.x, waypoint.y);
-	}
-
-	if (this.pathIndex < this.entryPath.length)
-	{
-		const cmpTimer = Engine.QueryInterface(SYSTEM_ENTITY, IID_Timer);
-		if (cmpTimer)
-			this.pathTimer = cmpTimer.SetTimeout(this.entity, IID_Infiltrator, "ContinueEntryPath", this.pathStepTime, null);
+		this.CompleteInfiltration();
 		return;
 	}
 
-	this.BeginHiddenInfiltration();
+	const distance = cmpPosition.GetPosition2D().distanceTo(this.entryPath[0]);
+	const cmpUnitAI = Engine.QueryInterface(this.entity, IID_UnitAI);
+	const orders = cmpUnitAI ? cmpUnitAI.GetOrders() : [];
+	const stopped = !orders.length && (!cmpUnitAI || !cmpUnitAI.IsWalking());
+	// Any order but our own walk means the unit was sent elsewhere.
+	if (orders.length && (orders[0].type != "Walk" ||
+		orders[0].data.x != this.entryPath[0].x || orders[0].data.z != this.entryPath[0].y))
+	{
+		this.CompleteInfiltration();
+		return;
+	}
+	// shortcut: a Stop order this close to the door still walks in.
+	if (distance <= this.pathProximity || stopped && distance <= this.doorReach)
+	{
+		this.phase = "entering";
+		this.BeginScriptedWalk(this.entryPath.slice(1), "BeginHiddenInfiltration");
+		return;
+	}
+
+	// Blocked: give up.
+	if (stopped)
+	{
+		this.CompleteInfiltration();
+		return;
+	}
+
+	const cmpTimer = Engine.QueryInterface(SYSTEM_ENTITY, IID_Timer);
+	if (cmpTimer)
+		this.pathTimer = cmpTimer.SetTimeout(this.entity, IID_Infiltrator, "WaitForApproach", 100, null);
 };
 
-Infiltrator.prototype.FaceWaypoint = function(cmpPosition, waypoint)
+/**
+ * Walk in a straight line through the footprint, ignoring obstructions.
+ * The unit takes no orders until the walk ends, then this[then]() is called.
+ */
+Infiltrator.prototype.BeginScriptedWalk = function(points, then)
 {
-	if (!cmpPosition || !waypoint)
+	this.pathThen = then;
+	this.pathIndex = 0;
+	this.scriptedPath = points;
+	this.LockUnit();
+
+	const cmpVisual = Engine.QueryInterface(this.entity, IID_Visual);
+	if (cmpVisual)
+		cmpVisual.SelectAnimation("walk", false, this.GetWalkSpeed());
+
+	const cmpTimer = Engine.QueryInterface(SYSTEM_ENTITY, IID_Timer);
+	if (cmpTimer)
+		this.pathTimer = cmpTimer.SetInterval(this.entity, IID_Infiltrator, "ScriptedStep", 200, 200, null);
+};
+
+Infiltrator.prototype.GetWalkSpeed = function()
+{
+	const cmpUnitMotion = Engine.QueryInterface(this.entity, IID_UnitMotion);
+	return cmpUnitMotion ? cmpUnitMotion.GetWalkSpeed() : 8;
+};
+
+Infiltrator.prototype.ScriptedStep = function()
+{
+	const cmpPosition = Engine.QueryInterface(this.entity, IID_Position);
+	if (!this.active || !cmpPosition || !cmpPosition.IsInWorld())
 		return;
 
-	const currentPosition = cmpPosition.IsInWorld && cmpPosition.IsInWorld() && cmpPosition.GetPosition2D ?
-		cmpPosition.GetPosition2D() : undefined;
-	if (!currentPosition || currentPosition.distanceTo(waypoint) <= 0.001)
-		return;
-
-	if (typeof cmpPosition.TurnTo == "function")
+	if (this.phase == "entering" && !this.IsTargetStanding())
 	{
-		cmpPosition.TurnTo(currentPosition.angleTo(waypoint));
+		this.CompleteInfiltration();
 		return;
 	}
 
-	if (typeof cmpPosition.SetYRotation == "function")
-		cmpPosition.SetYRotation(currentPosition.angleTo(waypoint));
+	// Guarding or fleeing can still issue orders; they would fight the scripted walk.
+	const cmpUnitAI = Engine.QueryInterface(this.entity, IID_UnitAI);
+	if (cmpUnitAI && cmpUnitAI.GetOrders().length)
+		cmpUnitAI.Stop();
+
+	// UnitMotion and ability animations can reset to idle.
+	const cmpVisual = Engine.QueryInterface(this.entity, IID_Visual);
+	if (cmpVisual && cmpVisual.GetAnimationName() != "walk")
+		cmpVisual.SelectAnimation("walk", false, this.GetWalkSpeed());
+
+	let budget = this.GetWalkSpeed() * 0.2;
+	let position = cmpPosition.GetPosition2D();
+	let angle;
+	while (this.pathIndex < this.scriptedPath.length && budget > 0)
+	{
+		const waypoint = this.scriptedPath[this.pathIndex];
+		const distance = position.distanceTo(waypoint);
+		if (distance > 0.001)
+			angle = position.angleTo(waypoint);
+		if (distance <= budget)
+		{
+			position = waypoint;
+			++this.pathIndex;
+		}
+		else
+			position = Vector2D.add(position, Vector2D.sub(waypoint, position).normalize().mult(budget));
+		budget -= distance;
+	}
+
+	if (angle !== undefined)
+		cmpPosition.MoveAndTurnTo(position.x, position.y, angle);
+
+	if (this.pathIndex < this.scriptedPath.length)
+		return;
+
+	const then = this.pathThen;
+	this.CancelPathTimer();
+	this.UnlockUnit();
+	this[then]();
+};
+
+Infiltrator.prototype.LockUnit = function()
+{
+	const cmpUnitAI = Engine.QueryInterface(this.entity, IID_UnitAI);
+	const cmpIdentity = Engine.QueryInterface(this.entity, IID_Identity);
+	this.restore = {
+		"stance": cmpUnitAI ? cmpUnitAI.GetStanceName() : undefined,
+		"controllable": cmpIdentity ? cmpIdentity.IsControllable() : true
+	};
+	if (cmpUnitAI)
+	{
+		cmpUnitAI.RemoveGuard();
+		cmpUnitAI.Stop();
+		cmpUnitAI.SwitchToStance("none");
+	}
+	if (cmpIdentity)
+		cmpIdentity.SetControllable(false);
+
+	const cmpObstruction = Engine.QueryInterface(this.entity, IID_Obstruction);
+	if (cmpObstruction)
+		cmpObstruction.SetActive(false);
+};
+
+Infiltrator.prototype.UnlockUnit = function()
+{
+	if (!this.restore)
+		return;
+
+	const cmpUnitAI = Engine.QueryInterface(this.entity, IID_UnitAI);
+	if (cmpUnitAI && this.restore.stance)
+		cmpUnitAI.SwitchToStance(this.restore.stance);
+	const cmpIdentity = Engine.QueryInterface(this.entity, IID_Identity);
+	if (cmpIdentity)
+		cmpIdentity.SetControllable(this.restore.controllable);
+
+	const cmpObstruction = Engine.QueryInterface(this.entity, IID_Obstruction);
+	if (cmpObstruction)
+		cmpObstruction.SetActive(true);
+
+	const cmpVisual = Engine.QueryInterface(this.entity, IID_Visual);
+	if (cmpVisual)
+		cmpVisual.SelectAnimation("idle", false, 1);
+	this.restore = undefined;
 };
 
 Infiltrator.prototype.FinishInfiltration = function()
@@ -371,18 +345,7 @@ Infiltrator.prototype.FinishInfiltration = function()
 
 	this.DebugWarn("finish");
 
-	const target = this.target;
-	const escapeDistance = this.escapeDistance;
-
-	this.CancelTimers();
-	this.phase = "exiting";
-	this.DestroyHiddenVisionMarker();
-	const cmpInfiltrationManager = typeof IID_InfiltrationManager == "undefined" ? null :
-		Engine.QueryInterface(SYSTEM_ENTITY, IID_InfiltrationManager);
-	if (cmpInfiltrationManager)
-		cmpInfiltrationManager.Unregister(target, this.entity);
-	const stolenAmount = this.StealResources();
-
+	const stolenAmount = this.IsTargetStanding() ? this.StealResources() : 0;
 	const cmpResourceGatherer = Engine.QueryInterface(this.entity, IID_ResourceGatherer);
 	if (cmpResourceGatherer && stolenAmount > 0)
 	{
@@ -393,90 +356,52 @@ Infiltrator.prototype.FinishInfiltration = function()
 		}]);
 	}
 
-	if (this.exitPath.length)
+	this.LeaveBuilding();
+};
+
+// Come out where the unit vanished and walk away.
+Infiltrator.prototype.LeaveBuilding = function()
+{
+	this.CancelTimers();
+	this.phase = "exiting";
+	this.DestroyHiddenVisionMarker();
+	const cmpInfiltrationManager = typeof IID_InfiltrationManager == "undefined" ? null :
+		Engine.QueryInterface(SYSTEM_ENTITY, IID_InfiltrationManager);
+	if (cmpInfiltrationManager)
+		cmpInfiltrationManager.Unregister(this.target, this.entity);
+
+	const cmpPosition = Engine.QueryInterface(this.entity, IID_Position);
+	const start = this.exitPath.length ? this.exitPath[0] : this.hiddenPosition;
+	if (cmpPosition && start)
+		cmpPosition.JumpTo(start.x, start.y);
+
+	if (cmpPosition && this.exitPath.length > 1)
 	{
-		this.BeginVisibleExitPath();
+		this.BeginScriptedWalk(this.exitPath.slice(1), "CompleteInfiltration");
 		this.RegenerateStatusBars();
 		return;
 	}
 
-	const cmpPosition = Engine.QueryInterface(this.entity, IID_Position);
-	const cmpTargetPosition = Engine.QueryInterface(target, IID_Position);
-	const originPos = this.hiddenPosition || (cmpPosition && cmpPosition.IsInWorld() ? cmpPosition.GetPosition2D() : null);
-	if (cmpPosition && cmpTargetPosition && originPos && cmpTargetPosition.IsInWorld())
-	{
-		const targetPos = cmpTargetPosition.GetPosition2D();
-		let direction = Vector2D.sub(originPos, targetPos);
-		if (!direction.length())
-			direction = new Vector2D(1, 0);
-		else
-			direction = direction.normalize();
-
-		const escapePos = Vector2D.add(targetPos, direction.mult(escapeDistance));
-		cmpPosition.JumpTo(escapePos.x, escapePos.y);
-	}
-	this.CompleteInfiltration();
-};
-
-Infiltrator.prototype.BeginVisibleExitPath = function()
-{
-	if (!this.active)
-		return;
-
-	const cmpPosition = Engine.QueryInterface(this.entity, IID_Position);
-	if (!cmpPosition || !this.exitPath.length)
-	{
-		this.CompleteInfiltration();
-		return;
-	}
-
-	const firstWaypoint = this.exitPath[0];
-	cmpPosition.JumpTo(firstWaypoint.x, firstWaypoint.y);
-
+	const cmpTargetPosition = Engine.QueryInterface(this.target, IID_Position);
 	const cmpUnitAI = Engine.QueryInterface(this.entity, IID_UnitAI);
-	if (cmpUnitAI && typeof cmpUnitAI.WalkToPointRange == "function")
+	if (cmpUnitAI && start && !this.exitPath.length && cmpTargetPosition && cmpTargetPosition.IsInWorld())
 	{
-		for (let i = 1; i < this.exitPath.length; ++i)
-		{
-			const waypoint = this.exitPath[i];
-			cmpUnitAI.WalkToPointRange(waypoint.x, waypoint.y, 0, 0, i > 1, false);
-		}
-
-		this.CompleteInfiltration();
-		return;
+		const targetPosition = cmpTargetPosition.GetPosition2D();
+		let direction = Vector2D.sub(start, targetPosition);
+		direction = direction.length() ? direction.normalize() : new Vector2D(1, 0);
+		// Away from the building, starting where the unit is.
+		const escape = Vector2D.add(start, direction.mult(this.escapeDistance));
+		cmpUnitAI.WalkToPointRange(escape.x, escape.y, 0, 0, false, false);
 	}
-
-	this.pathIndex = 1;
-	this.ContinueExitPathTeleportFallback();
-};
-
-Infiltrator.prototype.ContinueExitPathTeleportFallback = function()
-{
-	if (!this.active)
-		return;
-
-	const cmpPosition = Engine.QueryInterface(this.entity, IID_Position);
-	if (cmpPosition && this.pathIndex < this.exitPath.length)
-	{
-		const waypoint = this.exitPath[this.pathIndex++];
-		cmpPosition.JumpTo(waypoint.x, waypoint.y);
-	}
-
-	if (this.pathIndex < this.exitPath.length)
-	{
-		const cmpTimer = Engine.QueryInterface(SYSTEM_ENTITY, IID_Timer);
-		if (cmpTimer)
-			this.pathTimer = cmpTimer.SetTimeout(this.entity, IID_Infiltrator, "ContinueExitPathTeleportFallback", this.pathStepTime, null);
-		return;
-	}
-
-	this.pathTimer = undefined;
 	this.CompleteInfiltration();
 };
 
 Infiltrator.prototype.CompleteInfiltration = function()
 {
 	this.DebugWarn("complete");
+	this.CancelTimers();
+	this.UnlockUnit();
+	const target = this.target;
 	this.active = false;
 	this.phase = "idle";
 	this.target = INVALID_ENTITY;
@@ -484,9 +409,13 @@ Infiltrator.prototype.CompleteInfiltration = function()
 	this.DestroyHiddenVisionMarker();
 	this.entryPath = [];
 	this.exitPath = [];
+	this.scriptedPath = [];
 	this.pathIndex = 0;
 
 	this.RegenerateStatusBars();
+	// The target is cleared by now, redraw it too so its bar goes away.
+	if (target != INVALID_ENTITY)
+		this.RegenerateStatusBarsOn(target);
 };
 
 Infiltrator.prototype.StealResources = function()
@@ -530,11 +459,15 @@ Infiltrator.prototype.CancelTimers = function()
 		this.finishTimer = undefined;
 	}
 
-	if (this.pathTimer)
-	{
+	this.CancelPathTimer();
+};
+
+Infiltrator.prototype.CancelPathTimer = function()
+{
+	const cmpTimer = Engine.QueryInterface(SYSTEM_ENTITY, IID_Timer);
+	if (cmpTimer && this.pathTimer)
 		cmpTimer.CancelTimer(this.pathTimer);
-		this.pathTimer = undefined;
-	}
+	this.pathTimer = undefined;
 };
 
 Infiltrator.prototype.RegenerateStatusBars = function()
@@ -554,8 +487,23 @@ Infiltrator.prototype.RegenerateStatusBarsOn = function(entity)
 		cmpStatusBars.RegenerateSprites();
 };
 
+Infiltrator.prototype.OnOwnershipChanged = function(msg)
+{
+	if (msg.to == INVALID_PLAYER || this.phase != "approaching" && this.phase != "entering")
+		return;
+
+	// UnitAI picks the stance for the new owner.
+	if (this.restore)
+		this.restore.stance = undefined;
+	this.CompleteInfiltration();
+};
+
 Infiltrator.prototype.OnDestroy = function()
 {
+	const cmpInfiltrationManager = typeof IID_InfiltrationManager == "undefined" ? null :
+		Engine.QueryInterface(SYSTEM_ENTITY, IID_InfiltrationManager);
+	if (cmpInfiltrationManager && this.active)
+		cmpInfiltrationManager.Unregister(this.target, this.entity);
 	this.CancelTimers();
 	this.DestroyHiddenVisionMarker();
 };
@@ -575,6 +523,12 @@ Infiltrator.prototype.SpawnHiddenVisionMarker = function(position)
 	const cmpMarkerOwnership = Engine.QueryInterface(marker, IID_Ownership);
 	if (cmpOwnership && cmpMarkerOwnership)
 		cmpMarkerOwnership.SetOwner(cmpOwnership.GetOwner());
+
+	const cmpVision = Engine.QueryInterface(this.entity, IID_Vision);
+	const cmpModifiersManager = Engine.QueryInterface(SYSTEM_ENTITY, IID_ModifiersManager);
+	if (cmpVision && cmpModifiersManager)
+		cmpModifiersManager.AddModifiers("infiltrator_vision",
+			{ "Vision/Range": [{ "replace": cmpVision.GetRange() }] }, marker);
 
 	const cmpMarkerPosition = Engine.QueryInterface(marker, IID_Position);
 	if (cmpMarkerPosition && typeof cmpMarkerPosition.JumpTo == "function")

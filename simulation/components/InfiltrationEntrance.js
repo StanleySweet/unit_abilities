@@ -2,11 +2,6 @@ function InfiltrationEntrance() {}
 
 InfiltrationEntrance.prototype.Schema =
 	"<optional>" +
-		"<element name='StepTime' a:help='Milliseconds between scripted waypoint hops.'>" +
-			"<ref name='nonNegativeDecimal'/>" +
-		"</element>" +
-	"</optional>" +
-	"<optional>" +
 		"<element name='EntryWaypoints' a:help='Semicolon-separated local waypoint pairs such as -4 0; -1.5 0; 2 0'>" +
 			"<text/>" +
 		"</element>" +
@@ -34,11 +29,6 @@ InfiltrationEntrance.prototype.Schema =
 			"<text/>" +
 		"</element>" +
 	"</optional>";
-
-InfiltrationEntrance.prototype.GetStepTime = function()
-{
-	return Math.max(1, +(this.template.StepTime || 150));
-};
 
 InfiltrationEntrance.prototype.GetEntryPath = function()
 {
@@ -73,7 +63,8 @@ InfiltrationEntrance.prototype.ResolveWaypoints = function(waypoints)
 		return [];
 
 	const origin = cmpPosition.GetPosition2D();
-	return this.ParseWaypointPairs(waypoints).map(waypoint => Vector2D.add(origin, waypoint));
+	const rotation = cmpPosition.GetRotation().y;
+	return this.ParseWaypointPairs(waypoints).map(waypoint => Vector2D.add(origin, waypoint.rotate(rotation)));
 };
 
 InfiltrationEntrance.prototype.InterpolatePath = function(path, spacing)
