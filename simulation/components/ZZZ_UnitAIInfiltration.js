@@ -101,7 +101,7 @@
 				const cmpInfiltrator = infiltrator(this);
 				if (!cmpInfiltrator.IsDone())
 				{
-					cmpInfiltrator.RegenerateStatusBars();
+					cmpInfiltrator.RegenerateStatusBarsOn(cmpInfiltrator.target);
 					return;
 				}
 				cmpInfiltrator.GiveLoot();

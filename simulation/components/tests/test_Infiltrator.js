@@ -16,6 +16,7 @@ Engine.LoadComponentScript("interfaces/StatusBars.js");
 Engine.LoadComponentScript("interfaces/Timer.js");
 Engine.LoadComponentScript("interfaces/UnitAI.js");
 Engine.LoadComponentScript("UnitAI.js");
+Engine.LoadComponentScript("InfiltrationEntrance.js");
 Engine.LoadComponentScript("Infiltrator.js");
 Engine.LoadComponentScript("ZZZ_UnitAIInfiltration.js");
 Engine.LoadComponentScript("Timer.js");
@@ -161,7 +162,6 @@ TS_ASSERT(cmpInfiltrator.StartInfiltration(target, {
 	"escapeDistance": 6
 }));
 TS_ASSERT(cmpInfiltrator.IsInfiltrating());
-TS_ASSERT_EQUALS(cmpInfiltrator.GetStolenFrom(), 9);
 TS_ASSERT_EQUALS(movedOutOfWorld, 1);
 TS_ASSERT(!inWorld);
 TS_ASSERT_EQUALS(registered.target, target);
@@ -178,8 +178,6 @@ const run = seconds =>
 };
 
 run(2.6);
-TS_ASSERT(cmpInfiltrator.GetProgress() > 0);
-TS_ASSERT(cmpInfiltrator.GetProgress() < 1);
 
 run(2.6);
 TS_ASSERT(!cmpInfiltrator.IsInfiltrating());

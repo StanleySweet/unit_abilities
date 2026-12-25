@@ -32,26 +32,6 @@ Infiltrator.prototype.IsInfiltrating = function()
 	return this.active;
 };
 
-Infiltrator.prototype.GetProgress = function()
-{
-	if (!this.active || !this.duration)
-		return 0;
-
-	if (!this.hidden)
-		return 0;
-
-	const cmpTimer = Engine.QueryInterface(SYSTEM_ENTITY, IID_Timer);
-	if (!cmpTimer)
-		return 0;
-
-	return Math.max(0, Math.min(1, (cmpTimer.GetTime() - this.startTime) / this.duration));
-};
-
-Infiltrator.prototype.GetStolenFrom = function()
-{
-	return this.stolenFrom;
-};
-
 /**
  * Sends the unit in; UnitAI's INFILTRATE states drive the rest.
  */
@@ -79,8 +59,7 @@ Infiltrator.prototype.StartInfiltration = function(target, data)
 	this.entryPath = [];
 	this.exitPath = [];
 
-	const cmpInfiltrationEntrance = typeof IID_InfiltrationEntrance == "undefined" ? null :
-		Engine.QueryInterface(target, IID_InfiltrationEntrance);
+	const cmpInfiltrationEntrance = Engine.QueryInterface(target, IID_InfiltrationEntrance);
 	if (cmpInfiltrationEntrance)
 	{
 		this.entryPath = cmpInfiltrationEntrance.GetEntryPath();
@@ -117,8 +96,7 @@ Infiltrator.prototype.Hide = function()
 	this.hidden = true;
 	this.startTime = cmpTimer.GetTime();
 
-	const cmpInfiltrationManager = typeof IID_InfiltrationManager == "undefined" ? null :
-		Engine.QueryInterface(SYSTEM_ENTITY, IID_InfiltrationManager);
+	const cmpInfiltrationManager = Engine.QueryInterface(SYSTEM_ENTITY, IID_InfiltrationManager);
 	if (cmpInfiltrationManager)
 		cmpInfiltrationManager.Register(this.target, this.entity, this.startTime, this.duration);
 
@@ -148,8 +126,7 @@ Infiltrator.prototype.Reappear = function()
 	this.hidden = false;
 	this.DestroyHiddenVisionMarker();
 
-	const cmpInfiltrationManager = typeof IID_InfiltrationManager == "undefined" ? null :
-		Engine.QueryInterface(SYSTEM_ENTITY, IID_InfiltrationManager);
+	const cmpInfiltrationManager = Engine.QueryInterface(SYSTEM_ENTITY, IID_InfiltrationManager);
 	if (cmpInfiltrationManager)
 		cmpInfiltrationManager.Unregister(this.target, this.entity);
 
@@ -301,9 +278,7 @@ Infiltrator.prototype.End = function()
 
 Infiltrator.prototype.StealResources = function()
 {
-	if (this.stolenFrom == INVALID_PLAYER ||
-		typeof IID_PlayerManager == "undefined" ||
-		typeof IID_Player == "undefined")
+	if (this.stolenFrom == INVALID_PLAYER)
 		return this.amount;
 
 	const cmpPlayerManager = Engine.QueryInterface(SYSTEM_ENTITY, IID_PlayerManager);
@@ -331,9 +306,6 @@ Infiltrator.prototype.RegenerateStatusBars = function()
 
 Infiltrator.prototype.RegenerateStatusBarsOn = function(entity)
 {
-	if (typeof IID_StatusBars == "undefined")
-		return;
-
 	const cmpStatusBars = Engine.QueryInterface(entity, IID_StatusBars);
 	if (cmpStatusBars && typeof cmpStatusBars.RegenerateSprites == "function")
 		cmpStatusBars.RegenerateSprites();
@@ -341,8 +313,7 @@ Infiltrator.prototype.RegenerateStatusBarsOn = function(entity)
 
 Infiltrator.prototype.OnDestroy = function()
 {
-	const cmpInfiltrationManager = typeof IID_InfiltrationManager == "undefined" ? null :
-		Engine.QueryInterface(SYSTEM_ENTITY, IID_InfiltrationManager);
+	const cmpInfiltrationManager = Engine.QueryInterface(SYSTEM_ENTITY, IID_InfiltrationManager);
 	if (cmpInfiltrationManager && this.hidden)
 		cmpInfiltrationManager.Unregister(this.target, this.entity);
 	this.DestroyHiddenVisionMarker();
