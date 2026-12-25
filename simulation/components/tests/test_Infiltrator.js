@@ -1,3 +1,10 @@
+Engine.LoadHelperScript("FSM.js");
+Engine.LoadHelperScript("Player.js");
+Engine.LoadHelperScript("Position.js");
+Engine.LoadHelperScript("Sound.js");
+for (const name of ["Auras", "Builder", "BuildingAI", "Capturable", "Diplomacy", "Garrisonable", "Resistance",
+	"Formation", "Heal", "Health", "Pack", "ResourceSupply", "Turretable"])
+	Engine.LoadComponentScript("interfaces/" + name + ".js");
 Engine.LoadComponentScript("interfaces/Infiltrator.js");
 Engine.LoadComponentScript("interfaces/InfiltrationEntrance.js");
 Engine.LoadComponentScript("interfaces/InfiltrationManager.js");
@@ -8,7 +15,9 @@ Engine.LoadComponentScript("interfaces/ResourceGatherer.js");
 Engine.LoadComponentScript("interfaces/StatusBars.js");
 Engine.LoadComponentScript("interfaces/Timer.js");
 Engine.LoadComponentScript("interfaces/UnitAI.js");
+Engine.LoadComponentScript("UnitAI.js");
 Engine.LoadComponentScript("Infiltrator.js");
+Engine.LoadComponentScript("ZZZ_UnitAIInfiltration.js");
 Engine.LoadComponentScript("Timer.js");
 
 const cmpTimer = ConstructComponent(SYSTEM_ENTITY, "Timer");
@@ -16,7 +25,6 @@ const thief = 401;
 const target = 402;
 const enemyPlayer = 403;
 
-let stopped = false;
 let regenerated = 0;
 let jumpedTo = undefined;
 let carrying = [];
@@ -52,7 +60,40 @@ AddMock(SYSTEM_ENTITY, IID_InfiltrationManager, {
 		unregistered = { "target": targetEntity, "source": sourceEntity }
 });
 
+// The real UnitAI drives the states; only the engine side is mocked.
+AddMock(SYSTEM_ENTITY, IID_RangeManager, {
+	"CreateActiveQuery": () => 1,
+	"EnableActiveQuery": () => {},
+	"DisableActiveQuery": () => {},
+	"DestroyActiveQuery": () => {},
+	"ResetActiveQuery": () => [],
+	"GetEntityFlagMask": () => 0
+});
+
 let walks = [];
+const createUnitAI = entity =>
+{
+	AddMock(entity, IID_UnitMotion, {
+		"GetWalkSpeed": () => 10,
+		"SetSpeedMultiplier": () => {},
+		"SetAcceleration": () => {},
+		"MoveToPointRange": (x, z) =>
+		{
+			walks.push([x, z]);
+			return true;
+		},
+		"StopMoving": () => {},
+		"SetFacePointAfterMove": () => {},
+		"GetFacePointAfterMove": () => true,
+		"GetPassabilityClassName": () => "default"
+	});
+	const cmpUnitAI = ConstructComponent(entity, "UnitAI", {
+		"FormationController": "false",
+		"DefaultStance": "passive"
+	});
+	cmpUnitAI.OnCreate();
+	return cmpUnitAI;
+};
 let visionModifiers = [];
 AddMock(SYSTEM_ENTITY, IID_ModifiersManager, {
 	"AddModifiers": (id, modifiers, entity) => visionModifiers.push([modifiers["Vision/Range"][0].replace, entity])
@@ -60,11 +101,6 @@ AddMock(SYSTEM_ENTITY, IID_ModifiersManager, {
 
 AddMock(thief, IID_Vision, {
 	"GetRange": () => 32
-});
-
-AddMock(thief, IID_UnitAI, {
-	"Stop": () => stopped = true,
-	"WalkToPointRange": (x, z) => walks.push([x, z])
 });
 
 AddMock(thief, IID_StatusBars, {
@@ -116,6 +152,7 @@ AddMock(target, IID_Ownership, {
 	"GetOwner": () => 9
 });
 
+createUnitAI(thief);
 const cmpInfiltrator = ConstructComponent(thief, "Infiltrator");
 TS_ASSERT(cmpInfiltrator.StartInfiltration(target, {
 	"duration": 5000,
@@ -123,7 +160,6 @@ TS_ASSERT(cmpInfiltrator.StartInfiltration(target, {
 	"amount": 7,
 	"escapeDistance": 6
 }));
-TS_ASSERT(stopped);
 TS_ASSERT(cmpInfiltrator.IsInfiltrating());
 TS_ASSERT_EQUALS(cmpInfiltrator.GetStolenFrom(), 9);
 TS_ASSERT_EQUALS(movedOutOfWorld, 1);
@@ -134,11 +170,18 @@ TS_ASSERT(regenerated > 0);
 TS_ASSERT(targetRegenerated > 0);
 TS_ASSERT_UNEVAL_EQUALS(addedEntities, ["special/unit_abilities/infiltrator_revealer"]);
 
-cmpTimer.OnUpdate({ "turnLength": 2.5 });
+// Repeating timers fire once per update, so step like the game does.
+const run = seconds =>
+{
+	for (let i = 0; i < Math.round(seconds * 5); ++i)
+		cmpTimer.OnUpdate({ "turnLength": 0.2 });
+};
+
+run(2.6);
 TS_ASSERT(cmpInfiltrator.GetProgress() > 0);
 TS_ASSERT(cmpInfiltrator.GetProgress() < 1);
 
-cmpTimer.OnUpdate({ "turnLength": 2.6 });
+run(2.6);
 TS_ASSERT(!cmpInfiltrator.IsInfiltrating());
 TS_ASSERT_UNEVAL_EQUALS(carrying, [{
 	"type": "metal",
@@ -158,25 +201,14 @@ const scriptedThief = 404;
 const scriptedTarget = 405;
 let position = new Vector2D(5, 10);
 let inside = false;
-let orders = [];
 let standing = true;
 let solid = true;
 let controllable = true;
-let stance = "passive";
 let loot = 0;
 
 AddMock(SYSTEM_ENTITY, IID_InfiltrationManager, {
 	"Register": () => {},
 	"Unregister": () => {}
-});
-AddMock(scriptedThief, IID_UnitAI, {
-	"Stop": () => orders = [],
-	"WalkToPointRange": (x, z) => orders = [{ "type": "Walk", "data": { "x": x, "z": z } }],
-	"RemoveGuard": () => {},
-	"GetOrders": () => orders,
-	"IsWalking": () => !!orders.length,
-	"GetStanceName": () => stance,
-	"SwitchToStance": value => stance = value
 });
 AddMock(scriptedThief, IID_Identity, {
 	"IsControllable": () => controllable,
@@ -184,9 +216,6 @@ AddMock(scriptedThief, IID_Identity, {
 });
 AddMock(scriptedThief, IID_Obstruction, {
 	"SetActive": value => solid = value
-});
-AddMock(scriptedThief, IID_UnitMotion, {
-	"GetWalkSpeed": () => 10
 });
 AddMock(scriptedThief, IID_Ownership, {
 	"GetOwner": () => 1
@@ -223,65 +252,106 @@ AddMock(scriptedTarget, IID_InfiltrationEntrance, {
 	"GetExitPath": () => [new Vector2D(14, 10), new Vector2D(11, 10)]
 });
 
-const run = seconds =>
-{
-	for (let i = 0; i < seconds * 5; ++i)
-		cmpTimer.OnUpdate({ "turnLength": 0.2 });
-};
 const loot_ = { "duration": 5000, "resourceType": "metal", "amount": 3 };
-
+const unitAI = createUnitAI(scriptedThief);
 const scripted = ConstructComponent(scriptedThief, "Infiltrator");
+const arrive = () => unitAI.OnMotionUpdate({ "likelySuccess": true });
+const state = () => unitAI.GetCurrentState();
+
+walks = [];
 TS_ASSERT(scripted.StartInfiltration(scriptedTarget, loot_));
-TS_ASSERT(solid);
+TS_ASSERT_EQUALS(state(), "INDIVIDUAL.INFILTRATE.APPROACHING");
+TS_ASSERT_UNEVAL_EQUALS(walks, [[11, 10]]);
+TS_ASSERT(solid && controllable);
 position = new Vector2D(11, 10);
-run(0.4);
-TS_ASSERT(!solid);
-TS_ASSERT(!controllable);
-TS_ASSERT_EQUALS(stance, "none");
-TS_ASSERT(position.x > 11 && position.x < 14);
-// A flee or guard order during the walk is dropped.
-orders = [{ "type": "Flee" }];
+arrive();
+TS_ASSERT_EQUALS(state(), "INDIVIDUAL.INFILTRATE.ENTERING");
+TS_ASSERT(!solid && !controllable);
 run(0.2);
-TS_ASSERT_EQUALS(orders.length, 0);
-run(1);
-TS_ASSERT(inside);
-TS_ASSERT(solid);
-run(5.4);
+TS_ASSERT(position.x > 11 && position.x < 14);
+// Being shot at does not pull the unit out of the walk.
+unitAI.OnAttacked({ "attacker": 77 });
+TS_ASSERT_EQUALS(state(), "INDIVIDUAL.INFILTRATE.ENTERING");
+run(0.2);
+TS_ASSERT_EQUALS(state(), "INDIVIDUAL.INFILTRATE.HIDDEN");
+TS_ASSERT(inside && !controllable);
+run(5);
+TS_ASSERT_EQUALS(state(), "INDIVIDUAL.INFILTRATE.EXITING");
 TS_ASSERT(!inside);
-run(1);
+run(0.4);
+TS_ASSERT_EQUALS(state(), "INDIVIDUAL.IDLE");
 TS_ASSERT_EQUALS(position.x, 11);
 TS_ASSERT(!scripted.IsInfiltrating());
 TS_ASSERT(solid && controllable);
-TS_ASSERT_EQUALS(stance, "passive");
 TS_ASSERT_EQUALS(loot, 3);
 
 // Building destroyed while the unit is inside: out again, no loot.
 TS_ASSERT(scripted.StartInfiltration(scriptedTarget, loot_));
-position = new Vector2D(11, 10);
-run(1.4);
+arrive();
+run(0.4);
 TS_ASSERT(inside);
 standing = false;
-run(1.4);
+run(0.6);
 TS_ASSERT(!inside);
 TS_ASSERT(!scripted.IsInfiltrating());
 TS_ASSERT_EQUALS(loot, 3);
 
-// Sent elsewhere during the approach: give up.
+// Another order while approaching wins.
 standing = true;
 position = new Vector2D(5, 10);
 TS_ASSERT(scripted.StartInfiltration(scriptedTarget, loot_));
-orders = [{ "type": "Gather", "data": {} }];
-run(0.4);
+unitAI.Stop();
+TS_ASSERT_EQUALS(state(), "INDIVIDUAL.IDLE");
 TS_ASSERT(!scripted.IsInfiltrating());
 
-// Stopped far from the first waypoint: give up.
-standing = true;
+// Orders forced on a hidden unit (ownership change, triggers) bring it back.
+position = new Vector2D(11, 10);
+TS_ASSERT(scripted.StartInfiltration(scriptedTarget, loot_));
+arrive();
+run(0.4);
+TS_ASSERT(inside);
+unitAI.Stop();
+TS_ASSERT(!inside && solid && controllable);
+TS_ASSERT(!scripted.IsInfiltrating());
+
+// Blocked far from the door: give up.
 position = new Vector2D(1, 10);
 TS_ASSERT(scripted.StartInfiltration(scriptedTarget, loot_));
-orders = [];
-run(0.4);
+unitAI.OnMotionUpdate({ "likelyFailure": true });
 TS_ASSERT(!scripted.IsInfiltrating());
 TS_ASSERT(!inside && solid);
+
+// A front order that finishes at once leaves the infiltration where it was.
+position = new Vector2D(11, 10);
+loot = 0;
+TS_ASSERT(scripted.StartInfiltration(scriptedTarget, loot_));
+arrive();
+run(5.4);
+TS_ASSERT_EQUALS(state(), "INDIVIDUAL.INFILTRATE.EXITING");
+unitAI.PushOrderFront("Cheer", {});
+TS_ASSERT_EQUALS(state(), "INDIVIDUAL.INFILTRATE.EXITING");
+run(0.6);
+TS_ASSERT_EQUALS(state(), "INDIVIDUAL.IDLE");
+TS_ASSERT_EQUALS(loot, 3);
+
+// A front order that takes over cancels it, nothing resumes afterwards.
+position = new Vector2D(5, 10);
+TS_ASSERT(scripted.StartInfiltration(scriptedTarget, loot_));
+unitAI.PushOrderFront("Walk", { "x": 1, "z": 1, "force": true });
+TS_ASSERT(!scripted.IsInfiltrating());
+unitAI.FinishOrder();
+TS_ASSERT_EQUALS(state(), "INDIVIDUAL.IDLE");
+TS_ASSERT(!inside);
+
+// Interrupted inside the footprint: put back at the door.
+position = new Vector2D(11, 10);
+TS_ASSERT(scripted.StartInfiltration(scriptedTarget, loot_));
+arrive();
+run(0.2);
+TS_ASSERT(position.x > 11);
+unitAI.Stop();
+TS_ASSERT_EQUALS(position.x, 11);
+TS_ASSERT(solid && controllable);
 
 Engine.AddEntity = originalAddEntity;
 Engine.DestroyEntity = originalDestroyEntity;
